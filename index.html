@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prisma a GLB</title>
+<meta name="description" content="Convierte proyectos de Prisma 3D a GLB en tu navegador, sin subir nada a ningún servidor.">
+<style>
+:root{--bg:#111714;--surface:#19221d;--surface2:#202c25;--border:#34463a;--text:#e8f0e9;--muted:#9bafa0;--accent:#a7d477;--accent-ink:#14200d;--warn:#e8be72;--err:#f08b83}
+@media (prefers-color-scheme:light){:root{--bg:#f2f5f1;--surface:#fff;--surface2:#edf2ec;--border:#cdd8cc;--text:#1a251d;--muted:#58695c;--accent:#4f8a1e;--accent-ink:#fff;--warn:#9a6a00;--err:#b3261e}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:560px;margin:0 auto;padding:24px 16px 40px}
+h1{font-size:1.5rem;margin:0 0 4px}
+.sub{color:var(--muted);margin:0 0 20px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:16px;margin-bottom:14px}
+.drop{display:block;border:2px dashed var(--border);border-radius:12px;padding:26px 12px;text-align:center;cursor:pointer;background:var(--surface2)}
+.drop.over,.drop:focus-within{border-color:var(--accent)}
+.drop input{position:absolute;opacity:0;width:1px;height:1px}
+.drop b{display:block;margin-bottom:2px;word-break:break-all}
+.drop span{color:var(--muted);font-size:.9rem}
+details summary{cursor:pointer;font-weight:600}
+.opts{margin-top:10px;display:grid;gap:8px}
+.opts label{display:flex;gap:10px;align-items:center;min-height:32px}
+.opts input{width:20px;height:20px;accent-color:var(--accent)}
+button{font:inherit;font-weight:700;width:100%;min-height:48px;border:0;border-radius:12px;background:var(--accent);color:var(--accent-ink);cursor:pointer}
+button:disabled{opacity:.45;cursor:not-allowed}
+#status{margin:12px 0 0;color:var(--muted);font-size:.95rem}
+#status.err{color:var(--err)}
+.bar{height:6px;border-radius:3px;background:var(--surface2);overflow:hidden;margin-top:10px;display:none}
+.bar i{display:block;height:100%;width:35%;background:var(--accent);border-radius:3px;animation:mv 1.1s ease-in-out infinite}
+@keyframes mv{0%{margin-left:-35%}100%{margin-left:100%}}
+.busy .bar{display:block}
+#results a{display:block;margin-top:8px;padding:12px 14px;border-radius:10px;background:var(--surface2);border:1px solid var(--accent);color:var(--text);text-decoration:none;font-weight:600;word-break:break-all}
+#log{margin:10px 0 0;padding:10px;max-height:220px;overflow:auto;background:#0b100d;color:#cfe3cf;border-radius:10px;font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre-wrap}
+.note{color:var(--muted);font-size:.85rem}
+</style>
+</head>
+<body>
+<main>
+  <h1>Prisma → GLB</h1>
+  <p class="sub">Convierte un proyecto de Prisma 3D (.prisma, .zip o .proj) a un modelo GLB. Todo se procesa en tu dispositivo; el archivo no se sube a ningún servidor.</p>
+
+  <div class="card">
+    <label class="drop" id="drop">
+      <input type="file" id="file" accept=".prisma,.zip,.proj">
+      <b id="fname">Elegir proyecto</b>
+      <span id="fhint">Toca aquí o arrastra el archivo</span>
+    </label>
+  </div>
+
+  <div class="card">
+    <details>
+      <summary>Opciones</summary>
+      <div class="opts">
+        <label><input type="checkbox" id="o_tex" checked> Incluir texturas</label>
+        <label><input type="checkbox" id="o_anim" checked> Exportar animaciones</label>
+        <label><input type="checkbox" id="o_light"> Exportar luces</label>
+        <label><input type="checkbox" id="o_cam"> Exportar cámaras</label>
+      </div>
+    </details>
+  </div>
+
+  <div id="panel" class="card">
+    <button id="go" disabled>Convertir a GLB</button>
+    <div class="bar"><i></i></div>
+    <p id="status">Iniciando…</p>
+    <div id="results"></div>
+    <details style="margin-top:10px"><summary class="note">Detalles</summary><pre id="log"></pre></details>
+  </div>
+
+  <p class="note">La primera vez se descarga el motor de Python (unos 10 MB); después queda en caché. Proyectos muy grandes pueden tardar o agotar la memoria de un teléfono antiguo. Para exportar a .blend, glTF o con más opciones usa la versión de escritorio.</p>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const worker = new Worker("worker.js");
+let ready = false, busy = false, file = null, urls = [];
+
+function setStatus(t, err) { $("status").textContent = t; $("status").className = err ? "err" : ""; }
+function log(t) { const l = $("log"); l.textContent += t + "\n"; l.scrollTop = l.scrollHeight; }
+function refresh() { $("go").disabled = !(ready && file && !busy); }
+function pick(f) {
+  if (!f) return;
+  file = f; $("fname").textContent = f.name;
+  $("fhint").textContent = (f.size / 1048576).toFixed(1) + " MB";
+  refresh();
+  if (ready) setStatus("Listo para convertir.");
+}
+
+$("file").addEventListener("change", (e) => pick(e.target.files[0]));
+const drop = $("drop");
+["dragover", "dragenter"].forEach((n) => drop.addEventListener(n, (e) => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach((n) => drop.addEventListener(n, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
+drop.addEventListener("drop", (e) => pick(e.dataTransfer.files[0]));
+
+worker.onmessage = (ev) => {
+  const m = ev.data;
+  const msg = typeof m === "string" ? JSON.parse(m) : m;
+  if (msg.type === "status") setStatus(msg.text);
+  else if (msg.type === "log") log(msg.text);
+  else if (msg.type === "ready") { ready = true; setStatus(file ? "Listo para convertir." : "Listo. Elige un proyecto."); refresh(); }
+  else if (msg.type === "fatal") { setStatus("No se pudo iniciar el motor: " + msg.text + " (¿sin conexión?)", true); }
+  else if (msg.type === "error") { busy = false; $("panel").classList.remove("busy"); setStatus("No se pudo convertir: " + msg.text, true); refresh(); }
+  else if (msg.type === "done") {
+    busy = false; $("panel").classList.remove("busy");
+    urls.forEach(URL.revokeObjectURL); urls = [];
+    const box = $("results"); box.innerHTML = "";
+    msg.files.forEach((f) => {
+      const url = URL.createObjectURL(new Blob([f.data], { type: "model/gltf-binary" }));
+      urls.push(url);
+      const a = document.createElement("a");
+      a.href = url; a.download = f.name;
+      a.textContent = "⬇ Descargar " + f.name + " (" + (f.data.length / 1048576).toFixed(1) + " MB)";
+      box.appendChild(a);
+    });
+    setStatus(msg.files.length > 1 ? "Listo: " + msg.files.length + " modelos." : "Listo. Descarga tu modelo:");
+    refresh();
+  }
+};
+worker.onerror = (e) => setStatus("Error del motor: " + (e.message || "desconocido"), true);
+
+$("go").addEventListener("click", async () => {
+  if (!file || !ready || busy) return;
+  busy = true; refresh();
+  $("results").innerHTML = ""; $("log").textContent = "";
+  $("panel").classList.add("busy"); setStatus("Convirtiendo…");
+  const buffer = await file.arrayBuffer();
+  worker.postMessage({ type: "convert", name: file.name, buffer,
+    textures: $("o_tex").checked, animations: $("o_anim").checked,
+    lights: $("o_light").checked, cameras: $("o_cam").checked }, [buffer]);
+});
+</script>
+</body>
+</html>
